@@ -1,0 +1,777 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DAYBREAK VR</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  overflow: hidden;
+  background: black;
+  color: white;
+  font-family: Arial, sans-serif;
+}
+canvas { display: block; }
+#menu {
+  position: absolute;
+  inset: 0;
+  background: rgba(3,10,6,0.88);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+  text-align: center;
+  padding: 20px;
+}
+h1 {
+  font-size: 45px;
+  letter-spacing: 8px;
+  margin-bottom: 10px;
+}
+button {
+  background: #263c2b;
+  color: white;
+  padding: 16px 30px;
+  border: 1px solid #829581;
+  border-radius: 6px;
+  font-size: 18px;
+  margin: 8px;
+}
+#hud {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  line-height: 1.6;
+  text-shadow: 2px 2px 4px black;
+  pointer-events: none;
+}
+#message {
+  max-width: 350px;
+  color: #b8c5b9;
+}
+</style>
+</head>
+<body>
+
+<div id="menu">
+  <h1>DAYBREAK</h1>
+  <p>THE FOREST IS NOT EMPTY.</p>
+  <button id="vr">ENTER VR</button>
+  <button id="preview">PREVIEW FOREST</button>
+  <p id="message">Survive until rescue arrives.</p>
+  <small>Version 0.1</small>
+</div>
+
+<div id="hud"></div>
+
+<script type="module">
+import * as THREE from
+'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js';
+
+const DAY = 480;
+const NIGHT = 240;
+const CYCLE = DAY + NIGHT;
+const WORLD = 500;
+const TREES = 2400;
+
+let elapsed = 0;
+let started = false;
+let running = false;
+let won = false;
+let lastTime = performance.now();
+let turnReady = true;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x84998d);
+scene.fog = new THREE.FogExp2(0x84998d, 0.025);
+
+const camera = new THREE.PerspectiveCamera(
+  70, innerWidth / innerHeight, 0.05, 600
+);
+
+const renderer = new THREE.WebGLRenderer({
+  antialias: true
+});
+
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+document.body.appendChild(renderer.domElement);
+
+const player = new THREE.Group();
+scene.add(player);
+player.add(camera);
+camera.position.set(0, 1.7, 0);
+
+const ambient = new THREE.HemisphereLight(
+  0xc5d8e5, 0x26301d, 1.5
+);
+scene.add(ambient);
+
+const sun = new THREE.DirectionalLight(0xffe2b8, 2);
+sun.position.set(60, 100, 30);
+scene.add(sun);
+
+const moon = new THREE.DirectionalLight(0x6688bb, 0.05);
+moon.position.set(-40, 80, -20);
+scene.add(moon);
+
+// FOREST FLOOR
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(WORLD, WORLD),
+  new THREE.MeshStandardMaterial({
+    color: 0x35402a,
+    roughness: 1
+  })
+);
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+
+// FOREST GENERATION
+
+let seed = 8129;
+
+function random() {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
+
+const dummy = new THREE.Object3D();
+const treeLocations = [];
+
+const trunks = new THREE.InstancedMesh(
+  new THREE.CylinderGeometry(0.16, 0.35, 1, 7),
+  new THREE.MeshStandardMaterial({
+    color: 0x49382b,
+    roughness: 1
+  }),
+  TREES
+);
+
+const branches = new THREE.InstancedMesh(
+  new THREE.ConeGeometry(1, 1, 8),
+  new THREE.MeshStandardMaterial({
+    color: 0x203822,
+    roughness: 1
+  }),
+  TREES * 3
+);
+
+for (let i = 0; i < TREES; i++) {
+  let x = (random() - 0.5) * WORLD;
+  let z = (random() - 0.5) * WORLD;
+
+  if (Math.hypot(x,z) < 8) x += 15;
+
+  const height = 7 + random() * 13;
+  const width = 0.7 + random() * 0.9;
+
+  treeLocations.push({
+    x, z, radius: width * 0.35
+  });
+
+  dummy.position.set(x, height / 2, z);
+  dummy.scale.set(width, height, width);
+  dummy.rotation.set(0, random() * Math.PI * 2, 0);
+  dummy.updateMatrix();
+  trunks.setMatrixAt(i, dummy.matrix);
+
+  for (let j = 0; j < 3; j++) {
+    const spread = height * (0.19 - j * 0.045);
+
+    dummy.position.set(
+      x,
+      height * (0.58 + j * 0.16),
+      z
+    );
+
+    dummy.scale.set(
+      spread,
+      height * 0.44,
+      spread
+    );
+
+    dummy.updateMatrix();
+    branches.setMatrixAt(i * 3 + j, dummy.matrix);
+
+    branches.setColorAt(
+      i * 3 + j,
+      new THREE.Color().setHSL(
+        0.27 + random() * 0.06,
+        0.35,
+        0.18 + random() * 0.15
+      )
+    );
+  }
+}
+
+scene.add(trunks);
+scene.add(branches);
+
+// ROCKS
+
+const rockCount = 450;
+
+const rocks = new THREE.InstancedMesh(
+  new THREE.DodecahedronGeometry(1, 0),
+  new THREE.MeshStandardMaterial({
+    color: 0x64685d,
+    roughness: 1
+  }),
+  rockCount
+);
+
+for (let i = 0; i < rockCount; i++) {
+  const x = (random() - 0.5) * WORLD;
+  const z = (random() - 0.5) * WORLD;
+  const size = 0.15 + random() * 0.9;
+
+  dummy.position.set(x, size * 0.3, z);
+  dummy.scale.set(size, size * 0.6, size);
+  dummy.rotation.set(random(), random() * 6.28, random());
+  dummy.updateMatrix();
+  rocks.setMatrixAt(i, dummy.matrix);
+}
+
+scene.add(rocks);
+
+// FOREST VEGETATION
+
+const bushes = new THREE.InstancedMesh(
+  new THREE.IcosahedronGeometry(1, 0),
+  new THREE.MeshStandardMaterial({
+    color: 0x293e24,
+    roughness: 1
+  }),
+  900
+);
+
+for (let i = 0; i < 900; i++) {
+  const x = (random() - 0.5) * WORLD;
+  const z = (random() - 0.5) * WORLD;
+  const size = 0.3 + random() * 0.8;
+
+  dummy.position.set(x, size * 0.4, z);
+  dummy.scale.set(size, size * 0.65, size);
+  dummy.rotation.set(0, random() * 6.28, 0);
+  dummy.updateMatrix();
+  bushes.setMatrixAt(i, dummy.matrix);
+}
+
+scene.add(bushes);
+
+// VR HANDS
+
+const hands = [];
+
+for (let i = 0; i < 2; i++) {
+  const controller = renderer.xr.getController(i);
+  player.add(controller);
+
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.075, 12, 8),
+    new THREE.MeshStandardMaterial({
+      color: 0x777d70
+    })
+  );
+
+  controller.add(mesh);
+
+  const hand = {
+    controller,
+    source: null,
+    grip: false,
+    ready: false,
+    previous: new THREE.Vector3()
+  };
+
+  controller.addEventListener('connected', e => {
+    hand.source = e.data;
+    hand.ready = false;
+  });
+
+  controller.addEventListener('disconnected', () => {
+    hand.source = null;
+    hand.ready = false;
+    hand.grip = false;
+  });
+
+  controller.addEventListener('squeezestart', () => {
+    hand.grip = true;
+  });
+
+  controller.addEventListener('squeezeend', () => {
+    hand.grip = false;
+  });
+
+  controller.addEventListener('selectstart', () => {
+    if (hand.source?.handedness === 'right') {
+      toggleFlashlight();
+    }
+  });
+
+  hands.push(hand);
+}
+
+// FLASHLIGHT
+
+const flashlight = new THREE.SpotLight(
+  0xfff1d0, 0, 18, Math.PI / 7, 0.65, 1.5
+);
+
+const lightTarget = new THREE.Object3D();
+lightTarget.position.set(0, 0, -10);
+
+flashlight.target = lightTarget;
+
+camera.add(flashlight);
+camera.add(lightTarget);
+
+let flashlightOn = false;
+let battery = 100;
+let cooldown = false;
+
+function toggleFlashlight() {
+  if (!cooldown) flashlightOn = !flashlightOn;
+}
+
+function updateFlashlight(dt) {
+  const rightHand = hands.find(
+    h => h.source?.handedness === 'right'
+  );
+
+  const parent = rightHand
+    ? rightHand.controller
+    : camera;
+
+  if (flashlight.parent !== parent) {
+    parent.add(flashlight);
+    parent.add(lightTarget);
+  }
+
+  if (flashlightOn && !cooldown) {
+    battery -= dt * 4;
+    flashlight.intensity = 16;
+
+    if (battery <= 0) {
+      battery = 0;
+      cooldown = true;
+      flashlightOn = false;
+    }
+  } else {
+    flashlight.intensity = 0;
+    battery = Math.min(100, battery + dt * 8);
+
+    if (battery >= 100) cooldown = false;
+  }
+}
+
+// MOVEMENT
+
+const forward = new THREE.Vector3();
+const right = new THREE.Vector3();
+const up = new THREE.Vector3(0,1,0);
+const motion = new THREE.Vector3();
+const delta = new THREE.Vector3();
+const velocity = new THREE.Vector3();
+const head = new THREE.Vector3();
+
+function movePlayer(dx, dz) {
+  const activeCamera = renderer.xr.isPresenting
+    ? renderer.xr.getCamera()
+    : camera;
+
+  activeCamera.getWorldPosition(head);
+
+  const targetX = head.x + dx;
+  const targetZ = head.z + dz;
+
+  let blocked = false;
+
+  for (const tree of treeLocations) {
+    if (
+      Math.hypot(
+        targetX - tree.x,
+        targetZ - tree.z
+      ) < tree.radius + 0.3
+    ) {
+      blocked = true;
+      break;
+    }
+  }
+
+  if (!blocked) {
+    player.position.x += dx;
+    player.position.z += dz;
+  }
+
+  player.position.x = THREE.MathUtils.clamp(
+    player.position.x, -247, 247
+  );
+
+  player.position.z = THREE.MathUtils.clamp(
+    player.position.z, -247, 247
+  );
+}
+
+function updateVR(dt) {
+  motion.set(0,0,0);
+  running = false;
+
+  renderer.xr.getCamera().getWorldDirection(forward);
+  forward.y = 0;
+  forward.normalize();
+
+  right.crossVectors(forward, up).normalize();
+
+  for (const hand of hands) {
+    if (!hand.source) continue;
+
+    const position = hand.controller.position;
+
+    if (hand.ready) {
+      delta.copy(hand.previous).sub(position);
+
+      if (
+        (hand.grip || position.y < 0.35)
+        && delta.length() < 0.5
+      ) {
+        delta.y = 0;
+        delta.applyQuaternion(player.quaternion);
+        motion.addScaledVector(delta, 2.3);
+      }
+    }
+
+    hand.previous.copy(position);
+    hand.ready = true;
+
+    const gamepad = hand.source.gamepad;
+    if (!gamepad) continue;
+
+    const axes = gamepad.axes;
+    const x = axes.length >= 4 ? axes[2] : axes[0] || 0;
+    const y = axes.length >= 4 ? axes[3] : axes[1] || 0;
+
+    if (hand.source.handedness === 'left') {
+      running = !!gamepad.buttons[3]?.pressed;
+      const speed = running ? 5.5 : 2.3;
+
+      if (Math.abs(x) > 0.15) {
+        motion.addScaledVector(right, x * speed * dt);
+      }
+
+      if (Math.abs(y) > 0.15) {
+        motion.addScaledVector(forward, -y * speed * dt);
+      }
+    }
+
+    if (hand.source.handedness === 'right') {
+      if (Math.abs(x) > 0.7 && turnReady) {
+        const activeCamera = renderer.xr.getCamera();
+        activeCamera.getWorldPosition(head);
+
+        const pivot = head.clone().sub(player.position);
+        pivot.y = 0;
+
+        const angle = -Math.sign(x) * Math.PI / 6;
+        const rotated = pivot.clone().applyAxisAngle(up, angle);
+
+        player.position.add(pivot).sub(rotated);
+        player.rotation.y += angle;
+
+        turnReady = false;
+        hands.forEach(h => h.ready = false);
+      }
+
+      if (Math.abs(x) < 0.25) turnReady = true;
+    }
+  }
+
+  if (motion.length() / Math.max(dt, 0.001) > 3) {
+    running = true;
+  }
+
+  motion.clampLength(0, (running ? 6 : 3) * dt);
+
+  velocity.lerp(
+    motion.divideScalar(Math.max(dt, 0.001)),
+    Math.min(1, dt * 15)
+  );
+
+  movePlayer(velocity.x * dt, velocity.z * dt);
+}
+
+// PREVIEW CONTROLS
+
+const keys = {};
+
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+
+  if (e.code === 'KeyF' && !e.repeat) {
+    toggleFlashlight();
+  }
+});
+
+window.addEventListener('keyup', e => {
+  keys[e.code] = false;
+});
+
+function updatePreview(dt) {
+  running = !!keys.ShiftLeft;
+
+  if (keys.ArrowLeft) player.rotation.y += dt * 1.5;
+  if (keys.ArrowRight) player.rotation.y -= dt * 1.5;
+
+  forward.set(0,0,-1).applyQuaternion(player.quaternion);
+  right.crossVectors(forward, up).normalize();
+  motion.set(0,0,0);
+
+  if (keys.KeyW || keys.ArrowUp) motion.add(forward);
+  if (keys.KeyS || keys.ArrowDown) motion.sub(forward);
+  if (keys.KeyA) motion.sub(right);
+  if (keys.KeyD) motion.add(right);
+
+  if (motion.lengthSq() > 0) {
+    motion.normalize().multiplyScalar(
+      (running ? 5.5 : 2.3) * dt
+    );
+
+    movePlayer(motion.x, motion.z);
+  }
+}
+
+// DAY AND NIGHT
+
+const dayColor = new THREE.Color(0x84998d);
+const sunsetColor = new THREE.Color(0x985333);
+const nightColor = new THREE.Color(0x020409);
+const sky = new THREE.Color();
+
+let currentDay = 1;
+let isNight = false;
+let remaining = DAY;
+
+function updateTime() {
+  currentDay = Math.min(
+    20,
+    Math.floor(elapsed / CYCLE) + 1
+  );
+
+  const cycleTime = elapsed % CYCLE;
+
+  isNight = cycleTime >= DAY;
+
+  remaining = isNight
+    ? CYCLE - cycleTime
+    : DAY - cycleTime;
+
+  let darkness = 0;
+
+  if (isNight) {
+    darkness = Math.min(
+      1,
+      (CYCLE - cycleTime) / 20
+    );
+  } else if (cycleTime > DAY - 40) {
+    darkness = (cycleTime - DAY + 40) / 40;
+  }
+
+  if (darkness < 0.5) {
+    sky.copy(dayColor).lerp(
+      sunsetColor, darkness * 2
+    );
+  } else {
+    sky.copy(sunsetColor).lerp(
+      nightColor, darkness * 2 - 1
+    );
+  }
+
+  scene.background.copy(sky);
+  scene.fog.color.copy(sky);
+  scene.fog.density = 0.025 + darkness * 0.035;
+
+  ambient.intensity = 1.5 - darkness * 1.46;
+  sun.intensity = 2 * (1 - darkness);
+  moon.intensity = 0.05 + darkness * 0.04;
+
+  if (elapsed >= CYCLE * 20) {
+    won = true;
+  }
+}
+
+function timerText() {
+  const seconds = Math.ceil(remaining);
+
+  return String(Math.floor(seconds / 60))
+    .padStart(2,'0') + ':' +
+    String(seconds % 60).padStart(2,'0');
+}
+
+// VR WRIST WATCH
+
+const watchCanvas = document.createElement('canvas');
+watchCanvas.width = 512;
+watchCanvas.height = 256;
+
+const ctx = watchCanvas.getContext('2d');
+const texture = new THREE.CanvasTexture(watchCanvas);
+
+const watch = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.24, 0.12),
+  new THREE.MeshBasicMaterial({
+    map: texture,
+    side: THREE.DoubleSide
+  })
+);
+
+watch.position.set(0, 0.1, -0.12);
+watch.rotation.x = -Math.PI / 3;
+
+let lastLabel = '';
+
+function updateHUD() {
+  const phase = isNight ? 'NIGHT' : 'DAYLIGHT';
+  const movement = running ? 'RUNNING' : 'WALKING';
+
+  const label = won
+    ? '20 DAYS COMPLETED'
+    : 'DAY ' + currentDay + ' / 20';
+
+  const batteryLabel = cooldown
+    ? 'RECHARGING'
+    : Math.round(battery) + '%';
+
+  document.getElementById('hud').innerHTML =
+    label + '<br>' +
+    phase + ' — ' + timerText() + '<br>' +
+    movement + '<br>FLASHLIGHT: ' + batteryLabel;
+
+  const left = hands.find(
+    h => h.source?.handedness === 'left'
+  );
+
+  if (left && watch.parent !== left.controller) {
+    left.controller.add(watch);
+  }
+
+  const newLabel =
+    label + phase + timerText() + batteryLabel + movement;
+
+  if (newLabel === lastLabel) return;
+  lastLabel = newLabel;
+
+  ctx.fillStyle = '#101710';
+  ctx.fillRect(0,0,512,256);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 40px Arial';
+  ctx.fillText(label, 20, 50);
+
+  ctx.fillStyle = isNight ? '#ff5555' : '#d8e8bb';
+  ctx.fillText(phase + ' ' + timerText(), 20, 110);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '30px Arial';
+  ctx.fillText(movement, 20, 170);
+  ctx.fillText('LIGHT: ' + batteryLabel, 20, 220);
+
+  texture.needsUpdate = true;
+}
+
+// START GAME
+
+const menu = document.getElementById('menu');
+const message = document.getElementById('message');
+
+document.getElementById('vr').onclick = async () => {
+  try {
+    if (!navigator.xr) {
+      throw new Error('WebXR is unavailable.');
+    }
+
+    const supported = await navigator.xr.isSessionSupported(
+      'immersive-vr'
+    );
+
+    if (!supported) {
+      throw new Error('Open this website in your Quest browser.');
+    }
+
+    const session = await navigator.xr.requestSession(
+      'immersive-vr',
+      {
+        requiredFeatures: ['local-floor']
+      }
+    );
+
+    camera.position.set(0,0,0);
+
+    await renderer.xr.setSession(session);
+
+    started = true;
+    menu.style.display = 'none';
+
+    session.addEventListener('end', () => {
+      started = false;
+      menu.style.display = 'flex';
+      camera.position.set(0,1.7,0);
+      velocity.set(0,0,0);
+      hands.forEach(h => h.ready = false);
+    });
+
+  } catch (error) {
+    message.textContent = error.message;
+  }
+};
+
+document.getElementById('preview').onclick = () => {
+  started = true;
+  camera.position.set(0,1.7,0);
+  menu.style.display = 'none';
+};
+
+// RESIZE
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// GAME LOOP
+
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const realDt = (now - lastTime) / 1000;
+  const dt = Math.min(realDt, 0.05);
+  lastTime = now;
+
+  if (started && !won) {
+    elapsed += realDt;
+
+    if (renderer.xr.isPresenting) {
+      updateVR(dt);
+    } else {
+      updatePreview(dt);
+    }
+
+    updateFlashlight(dt);
+    updateTime();
+    updateHUD();
+  }
+
+  renderer.render(scene, camera);
+});
+
+</script>
+</body>
+</html>
